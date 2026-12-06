@@ -226,8 +226,15 @@ void Chassis_Driver(Chassis_State * Chassis) {
             float s = sinf(d);
             vx_solve =  c * vx + s * vy;
             vy_solve = -s * vx + c * vy;
-            // 自转速度用固定值；omega 指令只用来选方向（正=逆时针，负=顺时针）
-            wz = (Chassis->omega < 0) ? -CHASSIS_SPIN_OMEGA_RAD_S : CHASSIS_SPIN_OMEGA_RAD_S;
+            /* 自转速度由 omega 指令大小决定，便于边走边转时实时调速；
+             * 限幅 0.4~1.8 rad/s，指令为 0 时用默认 1.2 rad/s。
+             * 符号决定方向：正=逆时针，负=顺时针。 */
+            float spin_cmd = Chassis->omega / CMD_SCALE;
+            float spin_mag = fabsf(spin_cmd);
+            if (spin_mag < 0.01f) spin_mag = CHASSIS_SPIN_OMEGA_RAD_S;
+            if (spin_mag < 0.4f)  spin_mag = 0.4f;
+            if (spin_mag > 1.8f)  spin_mag = 1.8f;
+            wz = (spin_cmd < 0.0f) ? -spin_mag : spin_mag;
         } else {
             wz = 0.0f;
         }
