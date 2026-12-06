@@ -33,9 +33,6 @@ static uint16_t prev_cnt[Mo_number + 1] = {0};   // 上一控制周期的编码�
 static float actual_f[Mo_number + 1] = {0};      // 一阶低通滤波后的实际转速（1 基，下标 1..4）
 static uint8_t speed_update_ready = 0;           // 1=有新测速结果，轮速 PID 只在此节拍计算
 
-static PID_Data spin_rate_pid;                   // 小陀螺自转角速度闭环（补偿麦轮打滑）
-static uint8_t  spin_rate_inited = 0;
-
 /**
  * @brief  速度反馈：读 4 路编码器，算实际转速写进 Mo_PID[i].Actual
  * @note   每个控制周期（1ms）调用一次，先更新 Actual 再跑 Chassis_Driver 里的 PID
@@ -198,18 +195,6 @@ uint8_t Chassis_GetYawLoop(void) {
 void Chassis_SetSpin(uint8_t en) {
     spin_en = en ? 1u : 0u;
     spin_yaw_ref = yaw_gyro_inited ? yaw_gyro_deg : Euler.yaw;
-
-    /* 自转速度闭环初始化/复位：切换时清掉积分与历史，避免跳变 */
-    if (!spin_rate_inited) {
-        PID_config(&spin_rate_pid, 0.8f, 0.2f, 0.0f, 1.0f, 200.0f);
-        spin_rate_inited = 1;
-    }
-    spin_rate_pid.ErrorInt  = 0.0f;
-    spin_rate_pid.Error0    = 0.0f;
-    spin_rate_pid.Error1    = 0.0f;
-    spin_rate_pid.Out       = 0.0f;
-    spin_rate_pid.D_Filt    = 0.0f;
-    spin_rate_pid.ActualPrev = 0.0f;
 }
 
 uint8_t Chassis_GetSpin(void) {
@@ -254,16 +239,6 @@ void Chassis_Driver(Chassis_State * Chassis) {
             if (spin_rpm > CHASSIS_SPIN_RPM_MAX) spin_rpm = CHASSIS_SPIN_RPM_MAX;
             wz = (Chassis->omega < 0) ? -spin_rpm * OMEGA_RPM_TO_RAD_S
                                       :  spin_rpm * OMEGA_RPM_TO_RAD_S;
-
-            /* 自转速度闭环：麦轮原地自转时滚子会侧向打滑（实测约 40%），
-             * 纯运动学给出的 wz 达不到指令转速。用陀螺 Z 轴角速度做反馈，
-             * PID 输出直接叠加到 wz，自动补足打滑量。 */
-            spin_rate_pid.Target = wz;
-            spin_rate_pid.Actual = Euler.yaw_rate * (PI_F / 180.0f);   // °/s -> rad/s
-            PID_Calculator(&spin_rate_pid);
-            wz += spin_rate_pid.Out;
-            if (wz >  3.0f) wz =  3.0f;
-            if (wz < -3.0f) wz = -3.0f;
         } else {
             wz = 0.0f;
         }
