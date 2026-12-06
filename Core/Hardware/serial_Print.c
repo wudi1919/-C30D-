@@ -218,6 +218,13 @@ static void Frame_Parse(const uint8_t *buf, uint16_t len, UART_HandleTypeDef *po
             Chassis_Omega_SetGains((float)buf[3] / 1000.0f,
                                    (float)buf[4] / 1000.0f,
                                    (float)buf[5] / 1000.0f);
+        } else if (buf[2] == 5) {
+            // 索引 5：一次写四轮速度环（连续旋转在线整定用），参数 ×100
+            for (int i = 1; i <= Mo_number; i++) {
+                Mo_PID[i].Kp = (float)buf[3] / 100;
+                Mo_PID[i].Ki = (float)buf[4] / 100;
+                Mo_PID[i].Kd = (float)buf[5] / 100;
+            }
         } else if (buf[2] < 5) {
             Mo_PID[buf[2]].Kp = (float)buf[3] / 100;
             Mo_PID[buf[2]].Ki = (float)buf[4] / 100;
@@ -343,5 +350,15 @@ void PID_IMU_DBG(void) {
         (int)(gx * 10.0f), (int)(gy * 10.0f), (int)(gz * 10.0f));
     if (n > 0) {
         Dbg_Send_Both(s, (uint16_t)n);
+    }
+
+    /* 航向环内部量：目标航向(0.1°)、PID 输出(mrad/s)、角速度阻尼(mrad/s) */
+    float yt, yo, yd;
+    Chassis_GetYawDebug(&yt, &yo, &yd);
+    char sy[48];
+    int m = snprintf(sy, sizeof(sy), "YAW T:%d O:%d R:%d\r\n",
+                     (int)(yt * 10.0f), (int)(yo * 1000.0f), (int)(yd * 1000.0f));
+    if (m > 0) {
+        Dbg_Send_Both(sy, (uint16_t)m);
     }
 }

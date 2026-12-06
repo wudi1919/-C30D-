@@ -22,10 +22,18 @@
  * 车体角速度(rad/s) = RPM × R / (K × 9.549)，即 1 RPM ≈ 0.0251 rad/s */
 #define OMEGA_RPM_TO_RAD_S (R_wheel / (K_chassis * RAD_S_TO_RPM))
 
+/* 航向角速度阻尼增益：输出(rad/s) = K × (指令角速度 - 陀螺角速度)
+ * 越大抗偏航扰动越强；过大会放大陀螺噪声使轮子抖，先 5.0 实车验证 */
+#define OMEGA_RATE_DAMP 5.0f
+
 #define ENC_CPR     260u
 #define ENC_RAW_MOD 1040u
 #define TIM6_TICK_S 0.001f
 #define SPEED_LPF_ALPHA 0.3f   // 一阶低通系数：0~1，越小越平滑、越大越跟手（10ms 周期下 0.3 ≈ τ 33ms）
+
+/* 轮速目标斜率限制(RPM/10ms)：急停时目标 445->0 不再瞬间跳变，
+ * 否则速度环会全力反向刹车、过零后来回抖。20 => 最大 2000 RPM/s。 */
+#define WHEEL_TGT_SLEW_RPM 20.0f
 
 Chassis_State Chassis_ST = {0};                  // 底盘目标速度（蓝牙 AA 帧写入 Vx/Vy/omega）
 
@@ -91,6 +99,8 @@ static float    yaw_target_deg = 0.0f;   // 目标航向(°，顺时针为正)
 static float    yaw_gyro_deg   = 0.0f;   // 陀螺积分航向(°)，闭环反馈用它，抗电机磁场干扰
 static uint8_t  yaw_gyro_inited = 0;
 static uint16_t omega_guard = 0;
+static float    yaw_dbg_out  = 0.0f;     // 航向环 PID 输出(rad/s)，仅调试
+static float    yaw_dbg_damp = 0.0f;     // 角速度阻尼项(rad/s)，仅调试
 static PID_Data omega_pid;
 static uint8_t  omega_pid_inited = 0;
 static uint8_t  yaw_loop_en = 0;     // 1=航向闭环，0=开环（上电默认开环）
@@ -128,9 +138,11 @@ static void Chassis_Gyro_Update(void) {
  * @return 底盘角速度(rad/s)，由 Chassis_Driver 解算到四轮
  */
 float Chassis_Omega_Loop(float omega_cmd_rad_s, uint8_t chassis_active) {
+    (void)chassis_active;   // 航向环全程保持：速度为零时也抗扭动
+
     if (!omega_pid_inited) {
-        // 误差单位：度；输出单位：rad/s。先给保守值，实车再整定
-        PID_config(&omega_pid, 0.05f, 0.01f, 0.0f, 2.0f, 200.0f);
+        // 误差单位：度；输出单位：rad/s。Kp/Ki 和输出上限一起加大，靠积分顶住持续外力扭转。
+        PID_config(&omega_pid, 0.25f, 0.25f, 0.0f, 12.0f, 40.0f);
         omega_pid_inited = 1;
     }
 
@@ -138,17 +150,12 @@ float Chassis_Omega_Loop(float omega_cmd_rad_s, uint8_t chassis_active) {
     if (omega_guard < OMEGA_GUARD) {
         yaw_target_deg = yaw_gyro_deg;
         Chassis_ResetOmegaPID();
+        yaw_dbg_out = yaw_dbg_damp = 0.0f;
         return omega_cmd_rad_s;
     }
 
-    // 完全停车（无平移、无转向）：目标跟随当前值，输出 0
-    if (!chassis_active) {
-        yaw_target_deg = yaw_gyro_deg;
-        Chassis_ResetOmegaPID();
-        return 0.0f;
-    }
-
-    // 1) 有转向指令时才积分目标航向；纯平移时保持航向不变
+    // 目标航向只在有转向指令时积分；其余时间保持绝对航向参考，
+    // 停车（速度为 0）时同样闭环，手动扭车会被积分+P 顶回去。
     if (fabsf(omega_cmd_rad_s) >= 0.001f) {
         yaw_target_deg = wrap180f(yaw_target_deg + omega_cmd_rad_s * RAD_TO_DEG_F * OMEGA_DT_S);
     }
@@ -158,20 +165,21 @@ float Chassis_Omega_Loop(float omega_cmd_rad_s, uint8_t chassis_active) {
     // 2) PID：目标=目标航向，实际=当前航向
     //    误差必须回绕到 ±180°，否则 yaw 跨 ±180 时误差会瞬间跳 360° 导致振荡
     float err = wrap180f(yaw_target_deg - yaw_now);
-    // 航向保持死区：无转向指令且误差小于 1.5° 时不动作，避免 yaw 噪声抖轮子
-    if (fabsf(omega_cmd_rad_s) < 0.001f && fabsf(err) < 1.5f) {
-        Chassis_ResetOmegaPID();
-        return 0.0f;
-    }
     omega_pid.Target = yaw_now + err;   // 等价目标，保证 Target-Actual = 回绕后的误差
     omega_pid.Actual = yaw_now;
     PID_Calculator(&omega_pid);
 
-    // 3) 指令前馈 + PID 修正：前馈保证转速精确跟随，PID 只负责消除航向误差
-    float out = omega_cmd_rad_s + omega_pid.Out;
-    const float lim = 8.0f;
+    // 3) 指令前馈 + PID 修正 + 角速度阻尼：
+    //    原 D 项按每拍差分且未除 dt，实际极弱；这里直接对陀螺角速度做 D 控制。
+    //    误差取 (指令角速度 - 实际角速度)，稳态不产生偏置，能快速抑制外力/打滑引起的偏航。
+    float yaw_rate_now = Euler.yaw_rate * (PI_F / 180.0f);   // °/s -> rad/s
+    float rate_damp = OMEGA_RATE_DAMP * (omega_cmd_rad_s - yaw_rate_now);
+    float out = omega_cmd_rad_s + omega_pid.Out + rate_damp;
+    const float lim = 12.0f;
     if (out >  lim) out =  lim;
     if (out < -lim) out = -lim;
+    yaw_dbg_out  = omega_pid.Out;
+    yaw_dbg_damp = rate_damp;
     return out;
 }
 
@@ -191,10 +199,18 @@ uint8_t Chassis_GetYawLoop(void) {
     return yaw_loop_en;
 }
 
+/* 调试用：航向环内部量（目标航向°、PID 输出 rad/s、角速度阻尼 rad/s） */
+void Chassis_GetYawDebug(float *target_deg, float *pid_out, float *rate_damp) {
+    if (target_deg) *target_deg = yaw_target_deg;
+    if (pid_out)    *pid_out    = yaw_dbg_out;
+    if (rate_damp)  *rate_damp  = yaw_dbg_damp;
+}
+
 /* 小陀螺开关：开启时锁存当前航向作为世界系参考 */
 void Chassis_SetSpin(uint8_t en) {
     spin_en = en ? 1u : 0u;
     spin_yaw_ref = yaw_gyro_inited ? yaw_gyro_deg : Euler.yaw;
+    Chassis_ResetOmegaPID();
 }
 
 uint8_t Chassis_GetSpin(void) {
@@ -202,7 +218,7 @@ uint8_t Chassis_GetSpin(void) {
 }
 
 void Chassis_Omega_SetGains(float kp, float ki, float kd) {
-    PID_config(&omega_pid, kp, ki, kd, 2.0f, 200.0f);
+    PID_config(&omega_pid, kp, ki, kd, 12.0f, 40.0f);
     omega_pid_inited = 1;
 }
 
@@ -231,7 +247,7 @@ void Chassis_Driver(Chassis_State * Chassis) {
             vx_solve =  c * vx + s * vy;
             vy_solve = -s * vx + c * vy;
             /* 自转速度由 omega 指令大小决定（单位：车轮等效 RPM），
-             * 便于边走边转时实时调速；限幅 16~72 RPM，指令为 0 时用默认 48 RPM。
+             * 便于边走边转时实时调速；限幅 16~200 RPM，指令为 0 时用默认 48 RPM。
              * 符号决定方向：正=逆时针，负=顺时针。 */
             float spin_rpm = fabsf((float)Chassis->omega);
             if (spin_rpm < 0.5f) spin_rpm = CHASSIS_SPIN_RPM_DEFAULT;
@@ -255,7 +271,15 @@ void Chassis_Driver(Chassis_State * Chassis) {
     /* 目标每 10ms 更新；轮速 PID 只在 30ms 新测速到来时计算一次：
      * 避免同一个误差被积分 3 次，也让 D 项基于新采样计算（否则 D 会放大噪声）。 */
     for (int i = 1; i <= Mo_number; i++) {
-        Mo_PID[i].Target = rpm[i];
+        /* 1) 目标斜率限制：加速/急停都平滑过渡，避免瞬间反向刹车过零抖动 */
+        float tgt = rpm[i];
+        float prev = Mo_PID[i].Target;
+        if (tgt > prev + WHEEL_TGT_SLEW_RPM) tgt = prev + WHEEL_TGT_SLEW_RPM;
+        if (tgt < prev - WHEEL_TGT_SLEW_RPM) tgt = prev - WHEEL_TGT_SLEW_RPM;
+
+        /* 2) 目标≈0 时清空速度环积分，防止积分残留导致停车后回摆 */
+        if (fabsf(tgt) < 3.0f) Mo_PID[i].ErrorInt = 0.0f;
+        Mo_PID[i].Target = tgt;
     }
     if (speed_update_ready) {
         speed_update_ready = 0;

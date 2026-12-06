@@ -169,10 +169,10 @@ int main(void)
     Boot_Delay(150);
   }
 
-  // 速度环默认参数（轮速环与 30ms 测速同节拍；含速度前馈，P/I 只修残差）
-  // IntMax 限制积分贡献 ≈ Ki*IntMax = 10%，防止变速时积分过冲导致掉速后恢复慢
+    // 速度环默认参数（轮速环与 30ms 测速同节拍；含速度前馈，P/I 只修残差）
+    // OutMax 与硬件占空比上限 PWM_study_MAX 一致，抗积分饱和才有效
   for (int i = 1; i <= Mo_number; i++) {
-    PID_config(&Mo_PID[i], 0.6f, 0.05f, 0.15f, 85.0f, 200.0f);
+    PID_config(&Mo_PID[i], 0.6f, 0.08f, 0.0f, 70.0f, 600.0f);
   }
   /* USER CODE END 2 */
 
