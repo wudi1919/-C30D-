@@ -1,0 +1,8 @@
+//
+// Created by Ken on 2026/11/4.
+//
+
+#ifndef BLUETOOTH_MACCAR1_0_SW_INIT_H
+#define BLUETOOTH_MACCAR1_0_SW_INIT_H
+
+#endif //BLUETOOTH_MACCAR1_0_SW_INIT_H
