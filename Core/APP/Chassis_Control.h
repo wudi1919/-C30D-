@@ -17,8 +17,11 @@ typedef struct {
 
 void Chassis_Driver(Chassis_State*Chassis);
 
-/* 小陀螺模式固定转速(rad/s)：1.2 ≈ 69°/s，按电机能力可调 */
-#define CHASSIS_SPIN_OMEGA_RAD_S 1.2f
+/* 小陀螺自转速度（单位：车轮等效 RPM）：
+ * 指令为 0 时用默认 48 RPM（≈1.2 rad/s ≈ 69°/s），可调范围 16~72 RPM */
+#define CHASSIS_SPIN_RPM_DEFAULT 48.0f
+#define CHASSIS_SPIN_RPM_MIN     16.0f
+#define CHASSIS_SPIN_RPM_MAX     72.0f
 
 /* 航向环：目标航向 = 指令角速度积分，PID 输出直接作为底盘 omega */
 float Chassis_Omega_Loop(float omega_cmd_rad_s, uint8_t chassis_active);

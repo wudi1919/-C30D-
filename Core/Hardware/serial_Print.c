@@ -231,8 +231,8 @@ static void Frame_Parse(const uint8_t *buf, uint16_t len, UART_HandleTypeDef *po
             case 's': Chassis_ST.Vx = -300; Chassis_ST.Vy = 0;    break;
             case 'a': Chassis_ST.Vy = 300;  Chassis_ST.Vx = 0;    break;
             case 'd': Chassis_ST.Vy = -300; Chassis_ST.Vx = 0;    break;
-            case 'q': Chassis_ST.omega = 300;   break;
-            case 'e': Chassis_ST.omega = -300;  break;
+            case 'q': Chassis_ST.omega = 12;    break;   // 12 RPM(车轮等效) ≈ 0.3 rad/s
+            case 'e': Chassis_ST.omega = -12;   break;
             case 'z': Chassis_ST.Vx = 300; Chassis_ST.Vy = 300; break;   // 45° 斜走
             case 'i': g_imu_dbg = !g_imu_dbg; break;                     // 切换姿态调试输出
             case 'c': {                                                  // YAW 闭环开/关

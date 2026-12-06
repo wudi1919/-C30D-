@@ -18,6 +18,10 @@
  * 方向标定 : 若某个轮子 PID 越调越猛（编码器方向与目标相反），
  *            对调该轮编码器两根信号线，或对 delta 取反。
  * --------------------------------------------------------------------------*/
+/* omega 指令单位统一为“车轮等效 RPM”：
+ * 车体角速度(rad/s) = RPM × R / (K × 9.549)，即 1 RPM ≈ 0.0251 rad/s */
+#define OMEGA_RPM_TO_RAD_S (R_wheel / (K_chassis * RAD_S_TO_RPM))
+
 #define ENC_CPR     260u
 #define ENC_RAW_MOD 1040u
 #define TIM6_TICK_S 0.001f
@@ -226,22 +230,23 @@ void Chassis_Driver(Chassis_State * Chassis) {
             float s = sinf(d);
             vx_solve =  c * vx + s * vy;
             vy_solve = -s * vx + c * vy;
-            /* 自转速度由 omega 指令大小决定，便于边走边转时实时调速；
-             * 限幅 0.4~1.8 rad/s，指令为 0 时用默认 1.2 rad/s。
+            /* 自转速度由 omega 指令大小决定（单位：车轮等效 RPM），
+             * 便于边走边转时实时调速；限幅 16~72 RPM，指令为 0 时用默认 48 RPM。
              * 符号决定方向：正=逆时针，负=顺时针。 */
-            float spin_cmd = Chassis->omega / CMD_SCALE;
-            float spin_mag = fabsf(spin_cmd);
-            if (spin_mag < 0.01f) spin_mag = CHASSIS_SPIN_OMEGA_RAD_S;
-            if (spin_mag < 0.4f)  spin_mag = 0.4f;
-            if (spin_mag > 1.8f)  spin_mag = 1.8f;
-            wz = (spin_cmd < 0.0f) ? -spin_mag : spin_mag;
+            float spin_rpm = fabsf((float)Chassis->omega);
+            if (spin_rpm < 0.5f) spin_rpm = CHASSIS_SPIN_RPM_DEFAULT;
+            if (spin_rpm < CHASSIS_SPIN_RPM_MIN) spin_rpm = CHASSIS_SPIN_RPM_MIN;
+            if (spin_rpm > CHASSIS_SPIN_RPM_MAX) spin_rpm = CHASSIS_SPIN_RPM_MAX;
+            wz = (Chassis->omega < 0) ? -spin_rpm * OMEGA_RPM_TO_RAD_S
+                                      :  spin_rpm * OMEGA_RPM_TO_RAD_S;
         } else {
             wz = 0.0f;
         }
     } else if (yaw_loop_en) {
-        wz = Chassis_Omega_Loop(Chassis->omega / CMD_SCALE, moving);
+        wz = Chassis_Omega_Loop((float)Chassis->omega * OMEGA_RPM_TO_RAD_S, moving);
     } else {
-        wz = Chassis->omega / CMD_SCALE;   // 开环：直接使用指令角速度
+        // 开环：指令单位为车轮等效 RPM，换算成车体 rad/s
+        wz = (float)Chassis->omega * OMEGA_RPM_TO_RAD_S;
     }
 
     float rpm[Mo_number + 1];         // 各轮目标转速 RPM（1 基，下标 1..4）
