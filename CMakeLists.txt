@@ -57,6 +57,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     Core/BSP/MecSolve.c
     Core/BSP/EulerAnglesSolve.c
     Core/APP/Chassis_Control.c
+    Core/APP/App.c
     Core/Fusion/FusionAhrs.c
     Core/Fusion/FusionBias.c
     Core/Fusion/FusionCompass.c

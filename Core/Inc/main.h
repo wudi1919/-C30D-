@@ -53,7 +53,7 @@ extern "C" {
 void Error_Handler(void);
 
 /* USER CODE BEGIN EFP */
-void App_ShowModeToast(uint8_t kind);   // 0=YAW 闭环提示，1=小陀螺提示
+
 /* USER CODE END EFP */
 
 /* Private defines -----------------------------------------------------------*/
