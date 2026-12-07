@@ -28,7 +28,7 @@
 #define MO4_PWM_A &htim1,  TIM_CHANNEL_3
 #define MO4_PWM_B &htim1,  TIM_CHANNEL_4
 
-#define PWM_study_MAX 70u   // 占空比上限(%)
+#define PWM_study_MAX 100u  // 占空比上限(%)：为追求最高车速放开到 100%（驱动注意散热）
 #define Mo_number 4
 #define ARR_Register 200u   // PSC=167, ARR=199 -> 5kHz
 

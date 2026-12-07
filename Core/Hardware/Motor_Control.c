@@ -33,23 +33,14 @@ void Mo_Driver_singal(uint8_t id, Mo_direction direction, uint8_t sduty) {
     Mo_Direction_singal(m, direction, sduty);
 }
 
-/* 速度前馈：电机在小占空比有摩擦死区（约 15~20% 才起转），
- * 只靠 P/I 从 0 爬升会很慢。这里按目标转速直接给基础占空比，
- * P/I 只负责修残差，从而加快加速并减小变速时的超调。 */
-#define MO_FF_MIN    15.0f   // 起转补偿（%）
-#define MO_FF_GAIN   0.14f   // 每 RPM 对应占空比（%，实测 85% 占空比约 500 RPM）
-
-/* 零速保持（抗手拨）：目标接近 0 时，按实测转速反向出力。
- * 用迟滞（大转速才进、降到很低才退）+ 最小反向占空比越过静摩擦，
- * 避免在零点附近反复开关造成抖动。 */
-#define MO_HOLD_BAND    3.0f    // 目标转速在此范围内才可能进入保持(RPM)
-#define MO_HOLD_ON_RPM  12.0f   // 实测转速高于此值：进入保持
-#define MO_HOLD_OFF_RPM 2.5f    // 实测转速低于此值：退出保持
-#define MO_HOLD_MIN     15.0f   // 最小反向占空比(%)，越过约 15% 的起动死区
-#define MO_HOLD_GAIN    0.8f    // 每 1 RPM 额外反向占空比(%)
-#define MO_HOLD_MAX     40.0f   // 制动上限(%)，避免高速急停时反向过猛来回抖
-
-static uint8_t hold_active[Mo_number + 1] = {0};
+/* 速度前馈：实测维持转速所需占空比 ≈ 50% + 0.06%/RPM
+ * （低速段静摩擦/辊子侧滑占主导，0~100 RPM 都要约 60% 占空比才能稳住）。
+ * 前馈负责主要占空比，P/I 只修残差：起步不再依赖积分慢慢爬，
+ * 因此没有积分超调，也不会在目标变化时来回抖。
+ * KNEE 让前馈在 0~40 RPM 内平滑建立，避免目标过零时出现占空比阶跃。 */
+#define MO_FF_BASE   55.0f   // 低速基础占空比(%)
+#define MO_FF_GAIN   0.06f   // 每 RPM 增量(%/RPM)
+#define MO_FF_KNEE    5.0f   // 前馈建立转速(RPM)：只在 0~5 RPM 内渐入，避免低速目标被砍掉
 
 int8_t Mo_DbgDuty[Mo_number + 1] = {0};   // 调试：实际下发的带符号占空比（%）
 
@@ -57,26 +48,11 @@ void Mo_Driver_pid_apply(uint8_t id) {
     float out = Mo_PID[id].Out;
     float tgt = Mo_PID[id].Target;
 
-    /* 平滑前馈：原写法在目标过零时会从 +15% 直接跳到 -15%（自转时每个轮子
-     * 每圈过零两次），造成占空比阶跃、车体抖动。用 tanh 在零点附近线性过渡，
-     * 大转速时与原补偿量一致（约 gain*RPM + 15%）。 */
-    out += MO_FF_GAIN * tgt + MO_FF_MIN * tanhf(tgt / 5.0f);
+    /* 平滑前馈：按 |目标| 在 0~40 RPM 内线性建立，目标过零时连续过零 */
+    float ff = (MO_FF_BASE + MO_FF_GAIN * fabsf(tgt)) *
+               fminf(fabsf(tgt) / MO_FF_KNEE, 1.0f);
+    out += (tgt >= 0.0f) ? ff : -ff;
 
-    /* 零速保持：带迟滞的反向制动，稳定顶住手拨而不在零点抖 */
-    float act = Mo_PID[id].Actual;
-    float aa  = fabsf(act);
-    if (fabsf(tgt) >= MO_HOLD_BAND) {
-        hold_active[id] = 0;
-    } else if (aa > MO_HOLD_ON_RPM) {
-        hold_active[id] = 1;
-    } else if (aa < MO_HOLD_OFF_RPM) {
-        hold_active[id] = 0;
-    }
-    if (hold_active[id]) {
-        float brake = MO_HOLD_MIN + MO_HOLD_GAIN * aa;
-        if (brake > MO_HOLD_MAX) brake = MO_HOLD_MAX;
-        out += (act > 0.0f) ? -brake : brake;
-    }
     // 限幅到 PID 的输出上限（默认 70%）
     if (out >  Mo_PID[id].OutMax) out =  Mo_PID[id].OutMax;
     if (out < -Mo_PID[id].OutMax) out = -Mo_PID[id].OutMax;
@@ -84,13 +60,28 @@ void Mo_Driver_pid_apply(uint8_t id) {
     // 方向由总输出符号决定：Out>0 -> ccw；Out<0 -> cw
     Mo_direction Dic_Out = (out >= 0) ? ccw : cw;
     float mag = fabsf(out);
-    if (mag < 1.0f) mag = 0.0f;   // 1% 死区，避免目标附近高频抖振
 
     Mo_DbgDuty[id] = (int8_t)((out >= 0.0f) ? mag : -mag);
     Mo_Driver_singal(id, Dic_Out, (uint8_t)mag);
 }
 
+/* 低速增益调度：测速在低速时只有 7.7 RPM/计数的分辨率，P 项会把量化噪声
+ * 放大成起停过冲和抖动。80 RPM 以下把 Kp 线性降到 25%，高速段保持设定值。
+ * 注意：kp_base 在上电后第一次调用时锁存，之后在线改 Kp（BB66）不会改变基准。 */
+#define MO_LOWSPD_RPM   80.0f
+#define MO_LOWSPD_KMIN  0.25f
+static float kp_base[Mo_number + 1] = {0};
+
 void Mo_Driver_singal_pid(uint8_t id, float Speed) {   // Speed 是带符号目标转速(RPM)
+
+    if (kp_base[id] == 0.0f) {
+        kp_base[id] = Mo_PID[id].Kp;
+    }
+    float at = fabsf(Speed);
+    float scale = (at < MO_LOWSPD_RPM)
+                ? (MO_LOWSPD_KMIN + (1.0f - MO_LOWSPD_KMIN) * at / MO_LOWSPD_RPM)
+                : 1.0f;
+    Mo_PID[id].Kp = kp_base[id] * scale;
 
     Mo_PID[id].Target = Speed;   // 目标转速送进 PID（和 Actual 同单位 RPM）
     PID_Calculator(&Mo_PID[id]); // 算出占空比 Mo_PID[i].Out（±100）

@@ -9,6 +9,7 @@
 #include <stdarg.h>
 #include "PID_Calculator.h"
 #include"Chassis_Control.h"
+#include "main.h"
 #include "Encoder.h"
 #include "Motor_Control.h"
 #include "ICM20948.h"
@@ -207,6 +208,8 @@ static void Rx_Debug(const uint8_t *buf, uint16_t len, UART_HandleTypeDef *port)
 static void Frame_Parse(const uint8_t *buf, uint16_t len, UART_HandleTypeDef *port)
 {
     if (len >= 8 && buf[0] == 0xAA && buf[1] == 0x55) {
+        // 多字节整数一律大端（与 BlueTooth_MACCar1.0 协议一致，帧格式不改）
+        // 超范围只由控制层限幅/平滑处理，这里不丢帧
         Chassis_ST.Vx    = (int16_t)(((int16_t)buf[2] << 8) | buf[3]);
         Chassis_ST.Vy    = (int16_t)(((int16_t)buf[4] << 8) | buf[5]);
         Chassis_ST.omega = (int16_t)(((int16_t)buf[6] << 8) | buf[7]);
@@ -244,6 +247,7 @@ static void Frame_Parse(const uint8_t *buf, uint16_t len, UART_HandleTypeDef *po
             case 'i': g_imu_dbg = !g_imu_dbg; break;                     // 切换姿态调试输出
             case 'c': {                                                  // YAW 闭环开/关
                 Chassis_SetYawLoop(!Chassis_GetYawLoop());
+                App_ShowModeToast(0);
                 char s[24];
                 int n = snprintf(s, sizeof(s), "YAW_LOOP:%u\r\n", (unsigned)Chassis_GetYawLoop());
                 if (n > 0) HAL_UART_Transmit(port, (uint8_t *)s, (uint16_t)n, 20);
@@ -251,6 +255,7 @@ static void Frame_Parse(const uint8_t *buf, uint16_t len, UART_HandleTypeDef *po
             }
             case 't': {                                                  // 小陀螺开/关
                 Chassis_SetSpin(!Chassis_GetSpin());
+                App_ShowModeToast(1);
                 char s[24];
                 int n = snprintf(s, sizeof(s), "SPIN:%u\r\n", (unsigned)Chassis_GetSpin());
                 if (n > 0) HAL_UART_Transmit(port, (uint8_t *)s, (uint16_t)n, 20);
@@ -289,18 +294,51 @@ void UART_Data_Read(void)//所有串口统一处理：帧头检测 + 解析
 }
 
 void PID_PFINT(PID_Data * p) {
-    Serial_Printf("%f,%f,%f\n", p->Target,p->Actual,p->Error0);
+    /* 只输出这一行速度环数据：同时发 USART2(蓝牙口) 和当前调试口，
+     * 保证 VOFA 接哪个口都能看到，且不混入其它调试文本 */
+    char s[64];
+    int n = snprintf(s, sizeof(s), "%f,%f,%f\n", p->Target, p->Actual, p->Error0);
+    if (n <= 0) return;
+    HAL_UART_Transmit(&SERIAL_UART, (uint8_t *)s, (uint16_t)n, 20);
+    if (g_dbg_uart != &SERIAL_UART) {
+        HAL_UART_Transmit(g_dbg_uart, (uint8_t *)s, (uint16_t)n, 20);
+    }
 }
 
 /* 4 电机同屏对比：目标转速 / 实际转速 / 原始 CNT（下标 1..4） */
 void PID_PFINT_ALL(void) {
-    Serial_Printf("T:%d,%d,%d,%d A:%d,%d,%d,%d C:%u,%u,%u,%u\n",
-        (int)Mo_PID[1].Target, (int)Mo_PID[2].Target,
-        (int)Mo_PID[3].Target, (int)Mo_PID[4].Target,
-        (int)Mo_PID[1].Actual, (int)Mo_PID[2].Actual,
-        (int)Mo_PID[3].Actual, (int)Mo_PID[4].Actual,
-        (unsigned)Encoder_Read(1), (unsigned)Encoder_Read(2),
-        (unsigned)Encoder_Read(3), (unsigned)Encoder_Read(4));
+    /* 四轮对比：T1,A1,T2,A2,T3,A3,T4,A4，每 30ms 一行，FireWater 8 通道 */
+    char s[96];
+    int n = snprintf(s, sizeof(s),
+        "%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f\n",
+        Mo_PID[1].Target, Mo_PID[1].Actual,
+        Mo_PID[2].Target, Mo_PID[2].Actual,
+        Mo_PID[3].Target, Mo_PID[3].Actual,
+        Mo_PID[4].Target, Mo_PID[4].Actual);
+    if (n <= 0) return;
+    HAL_UART_Transmit(&SERIAL_UART, (uint8_t *)s, (uint16_t)n, 20);
+    if (g_dbg_uart != &SERIAL_UART) {
+        HAL_UART_Transmit(g_dbg_uart, (uint8_t *)s, (uint16_t)n, 20);
+    }
+}
+
+/* 航向环调试：目标航向,当前航向,PID输出,阻尼项,最终ω,四轮目标/实际（13 通道） */
+void PID_YAW_DBG(void) {
+    float tgt, po, pd;
+    Chassis_GetYawDebug(&tgt, &po, &pd);
+    char s[160];
+    int n = snprintf(s, sizeof(s),
+        "%.1f,%.1f,%.2f,%.2f,%.2f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f\n",
+        tgt, Chassis_GetYawGyro(), po, pd, Chassis_GetOmegaOut(),
+        Mo_PID[1].Target, Mo_PID[1].Actual,
+        Mo_PID[2].Target, Mo_PID[2].Actual,
+        Mo_PID[3].Target, Mo_PID[3].Actual,
+        Mo_PID[4].Target, Mo_PID[4].Actual);
+    if (n <= 0) return;
+    HAL_UART_Transmit(&SERIAL_UART, (uint8_t *)s, (uint16_t)n, 20);
+    if (g_dbg_uart != &SERIAL_UART) {
+        HAL_UART_Transmit(g_dbg_uart, (uint8_t *)s, (uint16_t)n, 20);
+    }
 }
 
 /* 同上，但走调试口 USART1（Type-C / COM7），用于台架核对四轮映射 */

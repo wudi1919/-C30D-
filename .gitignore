@@ -20,3 +20,10 @@ cmake-build-*/
 # OS
 Thumbs.db
 Desktop.ini
+
+# 测试截图/照片与临时日志
+plots/
+*.png
+*.jpg
+*.jpeg
+*.mp4

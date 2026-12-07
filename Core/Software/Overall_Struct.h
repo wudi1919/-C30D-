@@ -20,6 +20,7 @@ typedef struct {
     float Out;        // PID 输出（±OutMax，即 ±100 占空比 %）
     float ActualPrev; // 上次实际值（D 项对测量值微分，避免目标阶跃时微分冲击）
     float D_Filt;     // 滤波后的微分项
+    float IntGate;    // 积分分离阈值(RPM)：|误差|≥它时暂停积分，0=不启用
 } PID_Data;
 
 #endif //BLUETOOTH_MACCAR1_0_OVERALL_STRUCT_H

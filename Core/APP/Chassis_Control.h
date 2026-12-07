@@ -18,9 +18,9 @@ typedef struct {
 void Chassis_Driver(Chassis_State*Chassis);
 
 /* 小陀螺自转速度（单位：车轮等效 RPM）：
- * 指令为 0 时用默认 48 RPM（≈1.2 rad/s ≈ 69°/s），可调范围 16~200 RPM
+ * 指令为 0 时用默认 120 RPM（≈3.0 rad/s ≈ 172°/s），可调范围 16~200 RPM
  * （200 RPM ≈ 5 rad/s ≈ 290°/s 运动学，实际受麦轮打滑约 65~75%） */
-#define CHASSIS_SPIN_RPM_DEFAULT 48.0f
+#define CHASSIS_SPIN_RPM_DEFAULT 120.0f
 #define CHASSIS_SPIN_RPM_MIN     16.0f
 #define CHASSIS_SPIN_RPM_MAX     200.0f
 
@@ -28,6 +28,7 @@ void Chassis_Driver(Chassis_State*Chassis);
 float Chassis_Omega_Loop(float omega_cmd_rad_s, uint8_t chassis_active);
 void  Chassis_Omega_SetGains(float kp, float ki, float kd);
 float Chassis_GetYawGyro(void);   // 陀螺积分航向(°)，调试用
+float Chassis_GetOmegaOut(void);  // 航向环最终输出 ω(rad/s)，调试用
 void  Chassis_GetYawDebug(float *target_deg, float *pid_out, float *rate_damp);  // 航向环内部量，调试用
 
 /* 两个独立开关：上电默认均为 0（开环、小陀螺关闭） */

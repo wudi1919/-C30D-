@@ -32,6 +32,7 @@ void Serial_Printf(const char *format, ...);
 void UART_Data_Read(void);
 void PID_PFINT(PID_Data * p);
 void PID_PFINT_ALL(void);
+void PID_YAW_DBG(void);
 void PID_PFINT_ALL_DBG(void);
 void PID_IMU_DBG(void);
 void PID_MAG_RANGE_DBG(void);

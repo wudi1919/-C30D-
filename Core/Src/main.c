@@ -85,6 +85,15 @@ void SystemClock_Config(void);
 static void OLED_FmtTenths(char *buf, size_t n, const char *tag, float v);
 /* USER CODE END PFP */
 
+/* 模式提示统一入口：按键/串口切换 YAW 闭环或小陀螺后刷新 OLED 提示 */
+void App_ShowModeToast(uint8_t kind)
+{
+  oled_msg       = 1U;
+  oled_msg_kind  = kind ? 1U : 0U;
+  oled_msg_until = HAL_GetTick() + 1500U;
+  OLED_Clear();
+}
+
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
 /* 启动阶段延时：分段喂狗。IWDG 在 MX_IWDG_Init() 后立即开始计时，
@@ -172,7 +181,8 @@ int main(void)
     // 速度环默认参数（轮速环与 30ms 测速同节拍；含速度前馈，P/I 只修残差）
     // OutMax 与硬件占空比上限 PWM_study_MAX 一致，抗积分饱和才有效
   for (int i = 1; i <= Mo_number; i++) {
-    PID_config(&Mo_PID[i], 0.6f, 0.08f, 0.0f, 70.0f, 600.0f);
+    PID_config(&Mo_PID[i], 0.30f, 0.02f, 0.50f, 100.0f, 2000.0f);
+    Mo_PID[i].IntGate = 12.0f;   // 误差 >12 RPM（起步/换向）时暂停积分，抑制超调
   }
   /* USER CODE END 2 */
 
@@ -197,18 +207,15 @@ int main(void)
         static uint32_t spd_acc = 0;
         spd_acc += ctrl_acc;                 // 测速窗口单独累加
         ctrl_acc = 0U;
-        // PE0 自定义按键：短按切页；连续按两次切换小陀螺；长按 1s 切换 yaw 闭环
+        // PE0 自定义按键：短按切页；连续按两次切换小陀螺；长按 0.6s 切换 yaw 闭环
         uint8_t key_pressed = (HAL_GPIO_ReadPin(GPIOE, GPIO_PIN_0) == GPIO_PIN_RESET);
         if (key_pressed) {
           if (key_hold < 1000U) key_hold++;
-          if (!key_long_done && key_hold >= 100U) {   // 长按 1s：yaw 闭环开关
+          if (!key_long_done && key_hold >= 60U) {    // 长按 0.6s：yaw 闭环开关
             key_long_done = 1;
             click_cnt = 0U;                            // 长按不参与双击判定
             Chassis_SetYawLoop(!Chassis_GetYawLoop());
-            OLED_Clear();
-            oled_msg       = 1;
-            oled_msg_kind  = 0;
-            oled_msg_until = now_tick + 1500U;         // 提示显示 1.5s
+            App_ShowModeToast(0);                      // 提示显示 1.5s
             HAL_GPIO_WritePin(GPIOA, GPIO_PIN_8, GPIO_PIN_SET);   // 蜂鸣器响一声
             beep_off_tick  = now_tick + 100U;
           }
@@ -220,10 +227,7 @@ int main(void)
             } else if ((now_tick - click_tick) <= 400U) {
               click_cnt = 0U;                          // 连续两次：切换小陀螺
               Chassis_SetSpin(!Chassis_GetSpin());
-              OLED_Clear();
-              oled_msg       = 1;
-              oled_msg_kind  = 1;
-              oled_msg_until = now_tick + 1500U;
+              App_ShowModeToast(1);
               HAL_GPIO_WritePin(GPIOA, GPIO_PIN_8, GPIO_PIN_SET);
               beep_off_tick  = now_tick + 100U;
             } else {
@@ -251,6 +255,12 @@ int main(void)
           spd_acc = 0U;
         }
         Chassis_Driver(&Chassis_ST);         // 运动学解算 + 各轮 PID
+        /* 每 30ms 打印一次 1 号轮速度环（目标/实际/误差），USART2 给 VOFA 看波形 */
+        static uint16_t pfint_div = 0;
+        if (++pfint_div >= 3) {
+          pfint_div = 0;
+          PID_YAW_DBG();   // 航向环 + 四轮对比输出
+        }
         if (++imu_div >= 2) {                // 每 20ms 读一次 IMU
           imu_div = 0;
           if (ICM20948_ReadData(&hi2c2, &imu_data) == HAL_OK) {
@@ -262,13 +272,9 @@ int main(void)
             ICM20948_Init(&hi2c2);              // 只在停车时重初始化（避免运动中的陀螺零偏标定）
           }
         }
-        if (++dbg_div >= 20) {               // 每 200ms 从 USART1(COM7) 打印四轮速度
-          dbg_div = 0;
-          PID_PFINT_ALL_DBG();
-          if (g_imu_dbg) {
-            PID_IMU_DBG();
-          }
-        }
+        /* 调试输出只保留 PID_PFINT（见上方 30ms 处），
+         * 四轮 T/A/D 行暂时关闭，避免污染 VOFA 曲线 */
+
         if (++oled_div >= 10) {              // 每 100ms 刷新（16px 字模，行距 16）
           oled_div = 0;
           char buf[24];
@@ -294,7 +300,8 @@ int main(void)
             OLED_ShowString16(0, 16, (const u8 *)buf);
             snprintf(buf, sizeof(buf), "Vy:%5d", (int)Chassis_ST.Vy);
             OLED_ShowString16(0, 32, (const u8 *)buf);
-            snprintf(buf, sizeof(buf), "W :%5d", (int)Chassis_ST.omega);
+            snprintf(buf, sizeof(buf), "W:%5d %c", (int)Chassis_ST.omega,
+                     Chassis_GetYawLoop() ? 'C' : 'O');   // C=航向闭环, O=开环
             OLED_ShowString16(0, 48, (const u8 *)buf);
           } else {
             // 欧拉角页：横滚 / 俯仰 / 航向
@@ -304,6 +311,7 @@ int main(void)
             OLED_ShowString16(0, 16, (const u8 *)buf);
             OLED_FmtTenths(buf, sizeof(buf), "Y:", Euler.yaw);
             OLED_ShowString16(0, 32, (const u8 *)buf);
+            OLED_ShowString16(0, 48, (const u8 *)(Chassis_GetYawLoop() ? "YAW:CLOSED" : "YAW:OPEN  "));
           }
           OLED_Refresh_Gram();
         }

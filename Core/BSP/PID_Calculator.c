@@ -5,6 +5,7 @@
 #include "PID_Calculator.h"
 #include "stm32f4xx.h"
 #include "Overall_Struct.h"
+#include <math.h>
 
 PID_Data Mo_PID[Mo_number + 1] = {0};
 
@@ -21,10 +22,12 @@ void PID_Calculator(PID_Data * p) {
     p->Error1 = p->Error0;                       // 上次误差
     p->Error0 = p->Target - p->Actual;           // 本次误差 = 目标 - 实际
 
-    /* 抗饱和积分：输出顶在上限且误差仍为正时停止积分；顶在下限且误差仍为负时停止积分 */
+    /* 抗饱和积分：输出顶在上限且误差仍为正时停止积分；顶在下限且误差仍为负时停止积分。
+     * 积分分离：误差很大（起步/换向）时不积分，避免积分在加速段累积成超调。 */
     int sat_hi = (p->Out >=  p->OutMax) && (p->Error0 > 0);
     int sat_lo = (p->Out <= -p->OutMax) && (p->Error0 < 0);
-    if (!sat_hi && !sat_lo) {
+    int gate_ok = (p->IntGate <= 0.0f) || (fabsf(p->Error0) < p->IntGate);
+    if (!sat_hi && !sat_lo && gate_ok) {
         p->ErrorInt += p->Error0;
     }
 
